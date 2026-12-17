@@ -1,0 +1,2727 @@
+openapi: 3.0.3
+info:
+  title: Apizes API 聚合交易平台
+  version: 1.0.0
+  description: |
+    Apizes 控制台、管理端与统一下游网关接口。金额字段均为六位小数字符串。
+    写入型计费请求应提供 Idempotency-Key；下游网关请求必须提供该请求头。
+    网关请求体受字节数、字段数、数组项数和嵌套深度限制；上游未知结果会保持待对账状态。
+    浏览器控制台使用 Sanctum SPA HttpOnly 会话 Cookie 和 CSRF 防护；已有 Sanctum
+    Bearer Token 仅作为兼容认证方式，不再由登录或注册接口签发。统一网关继续使用独立 API Key。
+servers:
+  - url: /api
+    description: 当前站点 API（相对地址）
+  - url: http://127.0.0.1:8000/api
+    description: 本地开发环境
+tags:
+  - name: Auth
+  - name: Console
+  - name: Admin
+  - name: Gateway
+  - name: Operations
+paths:
+  /sanctum/csrf-cookie:
+    servers:
+      - url: http://127.0.0.1:8000
+        description: 本地 Laravel 根地址（该端点不使用 /api 前缀）
+    get:
+      tags: [Auth]
+      summary: 初始化控制台 CSRF Cookie
+      description: 浏览器在首次发送 POST、PUT、PATCH 或 DELETE 请求前调用；响应设置 XSRF-TOKEN 和 HttpOnly 会话 Cookie。
+      security: []
+      responses:
+        "204":
+          description: CSRF Cookie 已设置，无响应正文
+          headers:
+            Set-Cookie:
+              description: XSRF-TOKEN 与 HttpOnly 的 apizes-session Cookie
+              schema: { type: string }
+  /auth/verification-codes:
+    post:
+      tags: [Auth]
+      summary: 发送注册验证码
+      description: 支持邮箱和手机号注册验证码。验证码只保存哈希，默认 10 分钟有效且只能使用一次；手机号渠道需要在系统配置的短信设置中启用并配置服务商，未配置时返回 SMS_NOT_CONFIGURED。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact, purpose]
+              properties:
+                contact: { type: string, description: 邮箱地址或中国大陆手机号 }
+                channel: { type: string, enum: [email, phone], nullable: true }
+                target: { type: string, nullable: true }
+                purpose: { type: string, enum: [register], example: register }
+      responses:
+        "202":
+          description: 验证码已发送
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationCodeEnvelope" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Error" }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: 注册统一平台用户
+      description: 注册成功后建立并轮换浏览器会话，只返回用户资料，不签发 JavaScript 可读 Token。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, password_confirmation]
+              anyOf:
+                - required: [email, email_code]
+                - required: [phone, phone_code]
+              properties:
+                username: { type: string, example: new_developer }
+                email: { type: string, format: email, nullable: true }
+                phone: { type: string, nullable: true }
+                email_code: { type: string, pattern: '^[0-9]{6}$', nullable: true, description: 邮箱验证码 }
+                phone_code: { type: string, pattern: '^[0-9]{6}$', nullable: true, description: 手机验证码 }
+                verification_channel: { type: string, enum: [email, phone], nullable: true }
+                password: { type: string, format: password }
+                password_confirmation: { type: string, format: password }
+                referral_code: { type: string, nullable: true }
+      responses:
+        "201":
+          description: 注册成功并建立浏览器会话
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthUserEnvelope" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /auth/security-policy:
+    get:
+      tags: [Auth]
+      summary: 获取公开认证安全策略
+      description: 注册、重置密码和账户改密应使用同一份密码规则；该接口不返回任何服务端密钥或限流计数。
+      security: []
+      responses:
+        "200":
+          description: 当前强密码策略
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecurityPolicyEnvelope" }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: 登录并建立 HttpOnly 浏览器会话
+      description: 登录前先调用 /sanctum/csrf-cookie；响应只包含用户资料，不返回 Sanctum Token。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, password]
+              properties:
+                login: { type: string, description: 用户名、邮箱或手机号 }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: 登录成功且 Session ID 已轮换
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthUserEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: 申请密码重置
+      description: 无论邮箱是否存在均返回相同成功响应，避免账号枚举。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: 使用一次性令牌重置密码
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, token, password, password_confirmation]
+              properties:
+                email: { type: string, format: email }
+                token: { type: string }
+                password: { type: string, format: password }
+                password_confirmation: { type: string, format: password }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: 注销当前浏览器会话或兼容 Token
+      description: 浏览器会话会执行 Guard logout、Session invalidate 和 CSRF Token 轮换。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /me:
+    get:
+      tags: [Auth]
+      summary: 获取当前用户、角色与权限
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+
+  /account:
+    get:
+      tags: [Console]
+      summary: 获取账户中心资料、实名状态与安全记录
+      description: 实名姓名和证件号码原文不会出现在响应中。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 账户中心完整上下文
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountCenterEnvelope" }
+  /account/profile:
+    put:
+      tags: [Console]
+      summary: 更新当前账户资料
+      description: 邮箱和手机号至少保留一项，且必须在全平台唯一。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email, maxLength: 128, nullable: true }
+                phone: { type: string, pattern: '^1[3-9][0-9]{9}$', nullable: true }
+                avatar: { type: string, format: uri, maxLength: 500, nullable: true }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /account/password:
+    put:
+      tags: [Console]
+      summary: 修改密码并撤销全部登录会话
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, password, password_confirmation]
+              properties:
+                current_password: { type: string, format: password }
+                password: { type: string, format: password, minLength: 12, maxLength: 128 }
+                password_confirmation: { type: string, format: password }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /account/identity:
+    post:
+      tags: [Console]
+      summary: 提交或重新提交实名认证资料
+      description: 姓名、证件号加密保存；此接口提交的是平台内部审核资料，不等同于外部权威身份核验。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [real_name, id_number, mobile]
+              properties:
+                real_name: { type: string, minLength: 2, maxLength: 64 }
+                id_number: { type: string, description: 15 位或 18 位中国居民身份证号码 }
+                mobile: { type: string, pattern: '^1[3-9][0-9]{9}$' }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /account/security:
+    get:
+      tags: [Console]
+      summary: 获取登录会话与最近操作记录
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 最多 20 个登录会话和最近 50 条操作记录
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountSecurityEnvelope" }
+  /account/sessions/{session}:
+    delete:
+      tags: [Console]
+      summary: 撤销指定的其他登录会话
+      description: 只能撤销当前用户自己的非当前会话；公开 ID 使用 session_ 或兼容 token_ 前缀，不暴露数据库 Session ID。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^(session_[a-f0-9]{64}|token_[1-9][0-9]*)$'
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /account/sessions/revoke-others:
+    post:
+      tags: [Console]
+      summary: 撤销当前会话之外的全部登录会话
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /console/v1/dashboard:
+    get:
+      tags: [Console]
+      summary: 用户工作台汇总
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/market/categories:
+    get:
+      tags: [Console]
+      summary: 商品中心可用分类
+      description: 仅返回至少包含一个上架商品的启用分类，并附带上架商品数量。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 分类列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MarketCategoriesEnvelope" }
+  /console/v1/payment-capabilities:
+    get:
+      tags: [Console]
+      summary: 获取当前可用的在线支付产品
+      description: 返回平台总开关、渠道开关、产品授权和商户凭证状态的组合结果，不返回任何商户密钥或证书。available 表示产品已授权且已接入；orderable 还要求对应渠道凭证完整，充值和套餐下单页面只应展示 orderable 为 true 的产品。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 支付能力矩阵
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [enabled, default_channel, demo_enabled, channels]
+                        properties:
+                          enabled: { type: boolean }
+                          default_channel: { type: string, example: alipay }
+                          demo_enabled: { type: boolean }
+                          channels:
+                            type: array
+                            items:
+                              type: object
+                              required: [code, name, enabled, credential_ready, credential_status_text, missing_credentials, products]
+                              properties:
+                                code: { type: string, enum: [alipay, wechat] }
+                                name: { type: string, example: 支付宝 }
+                                enabled: { type: boolean }
+                                credential_ready: { type: boolean, description: 商户凭证是否已完整配置 }
+                                credential_status_text: { type: string, example: 待补全：应用私钥、支付宝公钥 }
+                                missing_credentials:
+                                  type: array
+                                  items: { type: string }
+                                products:
+                                  type: array
+                                  items:
+                                    type: object
+                                    required: [code, label, enabled, implemented, available, orderable, credential_ready, missing_credentials, status_text]
+                                    properties:
+                                      code: { type: string, enum: [alipay.native, alipay.page, alipay.wap, wechat.native, wechat.h5, wechat.jsapi, wechat.app], example: alipay.native }
+                                      label: { type: string, example: 支付宝 Native 当面付 }
+                                      enabled: { type: boolean }
+                                      implemented: { type: boolean }
+                                      available: { type: boolean }
+                                      orderable: { type: boolean, description: 产品已授权且凭证完整，可以创建真实支付订单 }
+                                      credential_ready: { type: boolean, description: 当前支付产品所需商户凭证是否完整 }
+                                      missing_credentials:
+                                        type: array
+                                        items: { type: string }
+                                      status_text: { type: string, example: 可下单 }
+  /console/v1/products:
+    get:
+      tags: [Console]
+      summary: 筛选已上架 API 商品
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - { name: keyword, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: category_id, in: query, schema: { type: integer, format: int64 } }
+        - { name: billing_mode, in: query, schema: { $ref: "#/components/schemas/BillingMode" } }
+        - { name: featured, in: query, schema: { type: integer, enum: [0, 1] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: 商品聚合列表，包含分类、当前零售价和可售套餐摘要
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MarketProductsEnvelope" }
+  /console/v1/products/{product}:
+    get:
+      tags: [Console]
+      summary: 商品详情、调用文档与套餐价格
+      description: 非上架商品对普通控制台用户返回 404。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/ProductId" }]
+      responses:
+        "200":
+          description: 商品、分类、价格、请求/响应文档和全部可售套餐
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MarketProductEnvelope" }
+        "404": { $ref: "#/components/responses/Error" }
+  /console/v1/products/{product}/debug:
+    post:
+      tags: [Console]
+      summary: 在控制台在线调试指定 API 商品
+      description: 使用当前用户自己的启用密钥走真实统一网关，会按商品计费规则扣减套餐次数或账户余额。package_only 商品绝不使用余额兜底。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/ProductId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DebugProductInput" }
+      responses:
+        "200":
+          description: 调试调用成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DebugProductEnvelope" }
+        "402": { $ref: "#/components/responses/BillingError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "503": { $ref: "#/components/responses/Error" }
+  /console/v1/products/{product}/debug-history:
+    get:
+      tags: [Console]
+      summary: 查询当前用户在指定商品的最近调试记录
+      description: 仅返回当前用户、当前商品最近 20 条 debug_ 幂等调用摘要，不返回请求或响应敏感正文。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/ProductId" }]
+      responses:
+        "200":
+          description: 调试历史
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DebugHistoryEnvelope" }
+        "404": { $ref: "#/components/responses/Error" }
+  /console/v1/packages:
+    get:
+      tags: [Console]
+      summary: 已上架次数套餐
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/user-packages:
+    get:
+      tags: [Console]
+      summary: 当前用户套餐实例
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PageSize" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/package-orders:
+    get:
+      tags: [Console]
+      summary: 当前用户套餐订单
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Console]
+      summary: 使用钱包购买套餐
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { $ref: "#/components/requestBodies/PackagePurchase" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /console/v1/package-orders/external:
+    post:
+      tags: [Console]
+      summary: 创建第三方支付待确认套餐订单
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKeyOptional" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PackagePurchaseInput"
+                - type: object
+                  required: [payment_method]
+                  properties:
+                    payment_method: { type: string, enum: [alipay, wechat] }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "201": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /console/v1/wallet:
+    get:
+      tags: [Console]
+      summary: 钱包及不可变流水
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/recharges:
+    get:
+      tags: [Console]
+      summary: 当前用户充值订单
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PageSize" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Console]
+      summary: 本地演示充值
+      description: 生产环境必须替换为支付回调到账。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKeyOptional" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { $ref: "#/components/schemas/Money" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "201": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /console/v1/recharges/external:
+    post:
+      tags: [Console]
+      summary: 创建第三方支付充值订单
+      description: 创建待支付充值订单；钱包只在签名支付回调确认后入账。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, payment_method]
+              properties:
+                amount: { $ref: "#/components/schemas/Money" }
+                payment_method: { type: string, enum: [alipay, wechat] }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "201": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /console/v1/payments/{payment}:
+    get:
+      tags: [Console]
+      summary: 查询当前用户支付状态
+      description: 仅允许支付订单所属用户查询；不会返回渠道通知原文、签名或内部响应摘要。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: payment
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+  /console/v1/api-keys:
+    get:
+      tags: [Console]
+      summary: API Key 列表
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Console]
+      summary: 创建 API Key
+      description: 完整明文只在本次响应返回一次。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                expires_at: { type: string, format: date-time, nullable: true }
+                scope: { type: array, nullable: true, items: { type: string } }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+  /console/v1/api-keys/{apiKey}:
+    put:
+      tags: [Console]
+      summary: 更新 API Key 名称、状态、过期时间和商品范围
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: apiKey
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                expires_at: { type: string, format: date-time, nullable: true }
+                scope: { type: array, nullable: true, items: { type: string } }
+                status: { type: string, enum: [active, disabled] }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Console]
+      summary: 吊销 API Key
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: apiKey
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/calls:
+    get:
+      tags: [Console]
+      summary: 当前用户调用日志（游标分页）
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/calls/{call}:
+    get:
+      tags: [Console]
+      summary: 查看本人调用详情与脱敏载荷
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: call
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: 调用事实与脱敏请求/响应详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallDetailEnvelope" }
+        "404": { $ref: "#/components/responses/Error" }
+  /console/v1/referral:
+    get:
+      tags: [Console]
+      summary: 推广关系与佣金汇总
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /console/v1/payout-requests:
+    get:
+      tags: [Console]
+      summary: 当前用户提现申请
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PageSize" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Console]
+      summary: 申请佣金提现
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, payout_method, payout_account]
+              properties:
+                amount: { $ref: "#/components/schemas/Money" }
+                payout_method: { type: string, enum: [alipay, bank] }
+                payout_account: { type: string }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+
+  /admin/v1/dashboard:
+    get:
+      tags: [Admin]
+      summary: 聚合型运营驾驶舱
+      description: 历史趋势从日汇总表读取；最近失败调用仅返回当前周期内最多 8 条。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: range
+          in: query
+          description: 统计日期范围
+          schema: { type: integer, enum: [7, 30], default: 7 }
+      responses:
+        "200":
+          description: 运营指标、趋势、供应商状态和最近失败调用
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminDashboardEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/products:
+    get:
+      tags: [Admin]
+      summary: 分页查询商品
+      description: 支持在数据库分页前按关键词、分类和状态筛选，适合商品数量较大时的后台检索。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - { name: keyword, in: query, description: 商品名称、编码或简介关键词, schema: { type: string, maxLength: 128 } }
+        - { name: category_id, in: query, description: 商品分类 ID, schema: { type: integer, format: int64 } }
+        - { name: status, in: query, description: 商品状态, schema: { type: string, enum: [draft, active, inactive] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Admin]
+      summary: 创建商品
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Product" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+  /admin/v1/products/{product}:
+    get:
+      tags: [Admin]
+      summary: 获取商品配置聚合详情
+      description: 返回商品、套餐、价格和已绑定供应商路由，供商品配置工作台使用。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/ProductId" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    put:
+      tags: [Admin]
+      summary: 更新商品
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/ProductId" }]
+      requestBody: { $ref: "#/components/requestBodies/Product" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/product-options:
+    get:
+      tags: [Admin]
+      summary: 获取商品配置表单选项
+      description: 一次返回分类与商品名称选项，不要求运营人员填写数据库 ID。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/categories:
+    get:
+      tags: [Admin]
+      summary: 查询 API 商品分类
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Admin]
+      summary: 创建 API 商品分类
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Category" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/categories/{category}:
+    put:
+      tags: [Admin]
+      summary: 更新 API 商品分类
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/CategoryId" }]
+      requestBody: { $ref: "#/components/requestBodies/Category" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/packages:
+    get:
+      tags: [Admin]
+      summary: 分页查询套餐定义
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Admin]
+      summary: 创建套餐定义
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/PackageDefinition" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+  /admin/v1/packages/{package}:
+    put:
+      tags: [Admin]
+      summary: 更新套餐定义
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PackageId" }]
+      requestBody: { $ref: "#/components/requestBodies/PackageDefinition" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/package-orders:
+    get:
+      tags: [Admin]
+      summary: 分页查询套餐订单
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/package-orders/{order}/confirm:
+    post:
+      tags: [Admin]
+      summary: 幂等确认第三方支付并发放套餐
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_trade_no]
+              properties:
+                external_trade_no: { type: string }
+                payment_fee: { $ref: "#/components/schemas/Money" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/package-orders/{order}/refund:
+    post:
+      tags: [Admin]
+      summary: 未使用套餐整单退款
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/user-packages:
+    get:
+      tags: [Admin]
+      summary: 分页查询用户套餐实例
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/user-packages/{userPackage}/adjust:
+    post:
+      tags: [Admin]
+      summary: 人工增加或减少可用套餐次数
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: userPackage
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [units, reason]
+              properties:
+                units:
+                  { type: integer, description: 正数增加，负数减少，不能为 0 }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/quota-ledger:
+    get:
+      tags: [Admin]
+      summary: 分页查询不可变额度流水
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - {
+            name: user_package_id,
+            in: query,
+            schema: { type: integer, format: int64 },
+          }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/providers:
+    get:
+      tags: [Admin]
+      summary: 分页查询供应商
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Admin]
+      summary: 创建供应商
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Provider" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/providers/{provider}:
+    put:
+      tags: [Admin]
+      summary: 更新供应商非敏感协议默认值
+      description: 供应商编码不可变；鉴权 Header 和密钥必须使用加密访问凭证。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/ProviderId" }]
+      requestBody: { $ref: "#/components/requestBodies/ProviderUpdate" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/provider-credentials:
+    get:
+      tags: [Admin]
+      summary: 查询供应商凭证元数据
+      description: 仅返回配置字段名，不返回明文或密文。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Admin]
+      summary: 创建加密供应商凭证
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/ProviderCredential" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+  /admin/v1/provider-credentials/{credential}:
+    put:
+      tags: [Admin]
+      summary: 更新供应商凭证
+      description: 所属供应商创建后不可变；不提交 credentials 时保留原密钥，提交时整体替换。响应始终只返回 credential_keys。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/CredentialId" }]
+      requestBody:
+        { $ref: "#/components/requestBodies/ProviderCredentialUpdate" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [Admin]
+      summary: 删除供应商凭证
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/CredentialId" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/provider-options:
+    get:
+      tags: [Admin]
+      summary: 获取供应商配置表单选项
+      description: 一次返回商品、供应商协议默认值和凭证元数据；凭证仅包含键名，不返回密钥值或密文。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 供应商配置表单选项
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderOptionsEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /admin/v1/routes:
+    get:
+      tags: [Admin]
+      summary: 查询商品上游路由
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - { name: product_id, in: query, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      tags: [Admin]
+      summary: 创建商品上游路由
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/ProviderRoute" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/routes/{route}:
+    put:
+      tags: [Admin]
+      summary: 更新商品上游路由
+      description: 商品和供应商不可变；所选凭证必须属于路由供应商。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/RouteId" }]
+      requestBody: { $ref: "#/components/requestBodies/ProviderRouteUpdate" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/routes/validate:
+    post:
+      tags: [Admin]
+      summary: 校验结构化路由并生成脱敏请求预览
+      description: 只生成 method、URL、Header、Query 和 Body 预览，不发起真实上游调用；密钥型字段递归脱敏。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody: { $ref: "#/components/requestBodies/ProviderRoutePreview" }
+      responses:
+        "200":
+          description: 规范化配置与脱敏请求预览
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoutePreviewEnvelope" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/roles:
+    get:
+      tags: [Admin]
+      summary: 获取可分配角色选项
+      description: assignable 表示当前操作者是否可授予或移除该角色。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 角色选项
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoleOptionsEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /admin/v1/users:
+    get:
+      tags: [Admin]
+      summary: 查询统一用户、账户统计及钱包状态
+      description: 返回余额、冻结余额、API Key 数量、调用次数、消费金额、有效套餐和实名认证状态；不会返回任何密钥或身份明文。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - name: keyword
+          in: query
+          description: 用户名、邮箱或手机号
+          schema: { type: string, maxLength: 128 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, frozen, closed] }
+        - name: role
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/users/{user}:
+    get:
+      tags: [Admin]
+      summary: 获取用户运营详情
+      description: 返回用户资料、角色权限摘要、最近 20 条钱包流水和最近 20 条相关审计记录。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/UserId" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Admin]
+      summary: 更新用户状态与角色
+      description: 至少保留一个角色；角色变更由操作者的 access.system_role.assign 权限及其当前权限范围决定，且不能冻结或关闭自己。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/UserId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [active, frozen, closed] }
+                roles:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/users/{user}/wallet-adjustments:
+    post:
+      tags: [Admin]
+      summary: 调整用户余额
+      description: 财务、管理员或超级管理员可增加或扣减用户余额。金额支持六位小数，扣减后不得低于冻结余额；操作会写入不可变钱包流水和审计日志，重复幂等键不会重复记账。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 1-128 位幂等键，同一用户重复提交返回原调整结果
+          schema: { type: string, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, reason]
+              properties:
+                amount: { type: string, pattern: '^-?(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,6})?$', example: '10.500000', description: 正数增加余额，负数扣减余额 }
+                reason: { type: string, minLength: 2, maxLength: 500, example: 活动赠送 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/identity-verifications:
+    get:
+      tags: [Admin]
+      summary: 分页查询实名认证审核记录
+      description: 返回证件号和手机号掩码，不返回加密密文或明文。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected] } }
+        - { name: keyword, in: query, schema: { type: string, maxLength: 64 } }
+        - { $ref: "#/components/parameters/PageSize" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /admin/v1/identity-verifications/{verification}/review:
+    put:
+      tags: [Admin]
+      summary: 审核待处理的实名认证资料
+      description: 已审核记录不可重复审核；内部人工审核不等同于外部权威数据源核验。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: verification
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [approved, rejected] }
+                reject_reason: { type: string, maxLength: 500, nullable: true }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/calls:
+    get:
+      tags: [Admin]
+      summary: 管理端调用监控（默认最近七天）
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/calls/{call}:
+    get:
+      tags: [Admin]
+      summary: 查看调用事实与脱敏载荷
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: call
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: 调用事实与脱敏请求/响应详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallDetailEnvelope" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/v1/calls/{call}/refund:
+    post:
+      tags: [Admin]
+      summary: 退款无效调用并返还余额或套餐次数
+      description: 同时冲正尚未结算的推广佣金；重复请求不会重复退款。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: call
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/commissions:
+    get:
+      tags: [Admin]
+      summary: 分页查询推广佣金流水
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PageSize" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/audits:
+    get:
+      tags: [Admin]
+      summary: 分页查询操作审计日志
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PageSize" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/payouts:
+    get:
+      tags: [Admin]
+      summary: 查询提现申请
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/recharge-orders:
+    get:
+      tags: [Admin]
+      summary: 分页查看充值订单
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/PageSize" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /admin/v1/recharge-orders/{order}/refund:
+    post:
+      tags: [Admin]
+      summary: 退款充值订单
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: order
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/v1/access/permissions:
+    get:
+      tags: [Admin]
+      summary: 权限定义分组
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 按资源分组的权限定义
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessPermissionGroupsEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Admin]
+      summary: 创建自定义资源操作权限
+      description: 权限编码由 resource.operation 自动生成；系统权限只能由版本迁移和种子维护。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccessPermissionInput" }
+      responses:
+        "201":
+          description: 已创建的自定义权限
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessPermissionEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/access/permissions/{permission}:
+    put:
+      tags: [Admin]
+      summary: 更新或停用自定义权限
+      description: resource、operation 和 code 创建后不可变；系统权限不可修改。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: permission
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccessPermissionUpdateInput" }
+      responses:
+        "200":
+          description: 已更新的权限
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessPermissionEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [Admin]
+      summary: 删除未被角色引用的自定义权限
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: permission
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/access/roles:
+    get:
+      tags: [Admin]
+      summary: 角色及其权限
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 系统角色和自定义角色列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessRolesEnvelope" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Admin]
+      summary: 创建自定义角色
+      description: 只能组合当前操作者自己拥有且已启用的权限。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccessRoleInput" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/access/roles/{role}:
+    put:
+      tags: [Admin]
+      summary: 更新自定义角色权限
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: role
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccessRoleUpdateInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Admin]
+      summary: 删除未分配用户的自定义角色
+      description: 系统角色不可删除；已分配用户的角色必须先解除用户关联。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: role
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/archive/status:
+    get:
+      tags: [Operations]
+      summary: 查看调用详情归档状态
+      description: 从持久化归档批次元数据汇总数量和大小，不扫描已归档调用详情；最近文件按批次记录的原磁盘检查可用性。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 归档运行状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/ArchiveStatusResult" }
+  /admin/v1/settings:
+    get:
+      tags: [Admin]
+      summary: 获取系统运行配置
+      description: 按配置分组返回全部启用配置；敏感配置仅返回 configured 状态，不返回明文。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      tags: [Admin]
+      summary: 批量更新系统运行配置
+      description: 批量写入必须作为一个原子操作完成，任一配置无效时全部回滚。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [settings]
+              properties:
+                settings:
+                  type: object
+                  maxProperties: 100
+                  additionalProperties: true
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/settings/tests/storage:
+    post:
+      tags: [Admin]
+      summary: 测试当前存储连接
+      description: 使用已保存配置写入、读取并删除一个随机探针对象。响应和审计日志均不包含访问密钥；配置不完整时不会发起存储请求。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      responses:
+        "200":
+          description: 探针写入、读取和清理全部成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/StorageCheckResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "502": { $ref: "#/components/responses/Error" }
+  /admin/v1/settings/tests/payment/{channel}:
+    post:
+      tags: [Admin]
+      summary: 校验支付渠道配置
+      description: 校验必填项、HTTPS 地址、RSA 密钥格式及微信 API v3 密钥长度，不向支付平台发送密钥、不创建订单或真实交易。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: channel
+          in: path
+          required: true
+          schema: { type: string, enum: [alipay, wechat] }
+      responses:
+        "200":
+          description: 配置结构有效
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PaymentCheckResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/settings/tests/sms:
+    post:
+      tags: [Admin]
+      summary: 验证短信服务配置
+      description: 默认只校验已保存的短信服务商配置，不发真实短信；只有显式传入 dry_run=false 和有效手机号时才发送一条测试短信。响应、审计和错误信息不会包含访问密钥、私密密钥、验证码、完整手机号、请求头或请求体。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dry_run: { type: boolean, default: true, description: 是否仅校验配置而不发送短信 }
+                phone: { type: string, pattern: '^1[3-9][0-9]{9}$', description: 仅在 dry_run=false 时需要填写的测试手机号 }
+      responses:
+        "200":
+          description: 配置有效且未发送真实短信，或测试短信已提交
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/SmsCheckResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /admin/v1/settings/{key}:
+    put:
+      tags: [Admin]
+      summary: 更新单个系统运行配置
+      description: 敏感配置保存后只返回是否已配置，不回显原值。
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, maxLength: 128, example: site.name }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { nullable: true }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /admin/v1/payouts/{payout}/review:
+    put:
+      tags: [Admin]
+      summary: 审核或确认提现打款
+      security: [{ consoleSession: [] }, { consoleBearer: [] }]
+      parameters:
+        - name: payout
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+
+  /site-config:
+    get:
+      tags: [Operations]
+      summary: 获取公开站点配置
+      description: 仅返回系统名称、备案号、Logo 和客服联系方式，不包含任何内部或敏感配置。
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+
+  /v1/{path}:
+    get:
+      tags: [Gateway]
+      summary: 统一下游 API 网关（GET）
+      description: 商品配置的 http_method 必须为 GET；请求参数从 QueryString 读取。
+      security: [{ apiKey: [] }]
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema: { type: string, example: logistics/query }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "402": { $ref: "#/components/responses/BillingError" }
+        "405": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    post:
+      tags: [Gateway]
+      summary: 统一下游 API 网关
+      description: path 必须匹配已上架商品 endpoint 的 `/api/v1/` 后缀。
+      security: [{ apiKey: [] }]
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema: { type: string, example: logistics/query }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "402": { $ref: "#/components/responses/BillingError" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "504": { $ref: "#/components/responses/UpstreamTimeout" }
+    put:
+      tags: [Gateway]
+      summary: 统一下游 API 网关（PUT）
+      security: [{ apiKey: [] }]
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody: { $ref: "#/components/requestBodies/GatewayJson" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    patch:
+      tags: [Gateway]
+      summary: 统一下游 API 网关（PATCH）
+      security: [{ apiKey: [] }]
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody: { $ref: "#/components/requestBodies/GatewayJson" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [Gateway]
+      summary: 统一下游 API 网关（DELETE）
+      security: [{ apiKey: [] }]
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /health:
+    get:
+      tags: [Operations]
+      summary: 数据库、Redis、任务调度与队列进程健康检查
+      responses:
+        "200":
+          description: 所有必需运行依赖正常
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthEnvelope" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /payment/callback/{channel}:
+    post:
+      tags: [Operations]
+      summary: 支付渠道签名回调
+      description: |
+        支付适配器将渠道回调转换为此统一结构。请求必须携带 HMAC-SHA256
+        签名，平台校验时间窗口、订单金额、支付渠道和第三方交易号，并以
+        订单/钱包幂等键保证重复回调只处理一次。
+      parameters:
+        - name: channel
+          in: path
+          required: true
+          schema: { type: string, enum: [alipay, wechat] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, order_no, external_trade_no, amount, timestamp, signature]
+              properties:
+                type: { type: string, enum: [package, recharge] }
+                order_no: { type: string, maxLength: 64 }
+                external_trade_no: { type: string, maxLength: 128 }
+                amount: { $ref: "#/components/schemas/Money" }
+                payment_fee: { $ref: "#/components/schemas/Money" }
+                timestamp: { type: integer, format: int64 }
+                signature: { type: string, description: HMAC-SHA256 hexadecimal signature }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /payment/notify/{channel}:
+    post:
+      tags: [Operations]
+      summary: 支付宝或微信原生支付通知
+      description: 渠道直接调用的原生异步通知入口。服务端使用官方 SDK 验签、校验商户身份及金额，再执行幂等结算；不接受浏览器传入的结算结果。
+      security: []
+      parameters:
+        - name: channel
+          in: path
+          required: true
+          schema: { type: string, enum: [alipay, wechat] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+          application/x-www-form-urlencoded:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: 通知验签并处理成功；支付宝返回纯文本 success，微信返回 SUCCESS JSON。
+        "400":
+          description: 通知验签、身份、订单或金额校验失败。
+        "500":
+          description: 业务结算暂时失败，渠道应按其规则重试通知。
+  /payment/notify/{channel}/refund:
+    post:
+      tags: [Operations]
+      summary: 支付宝或微信原生退款通知
+      description: 渠道直接调用的退款结果通知入口。服务端验签并确认退款金额后，才执行本地账务冲正。
+      security: []
+      parameters:
+        - name: channel
+          in: path
+          required: true
+          schema: { type: string, enum: [alipay, wechat] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+          application/x-www-form-urlencoded:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200": { description: 退款通知已确认 }
+        "400": { description: 退款通知校验失败 }
+        "500": { description: 本地冲正失败，等待补偿 }
+
+components:
+  securitySchemes:
+    consoleSession:
+      type: apiKey
+      in: cookie
+      name: apizes-session
+      description: Sanctum SPA HttpOnly 会话 Cookie；写请求还必须携带由 XSRF-TOKEN 生成的 X-XSRF-TOKEN Header。
+    consoleBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Sanctum
+      description: 仅用于迁移期兼容已签发的 Personal Access Token；浏览器登录和注册不再签发。
+    apiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: Apizes API Key
+  parameters:
+    PageSize:
+      name: page_size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, maxLength: 96 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 96 }
+    ProductId:
+      name: product
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    CategoryId:
+      name: category
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    ProviderId:
+      name: provider
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    PackageId:
+      name: package
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    OrderId:
+      name: order
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    CredentialId:
+      name: credential
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    RouteId:
+      name: route
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    UserId:
+      name: user
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+  schemas:
+    Money:
+      type: string
+      pattern: '^\d+(\.\d{1,6})?$'
+      minLength: 1
+      maxLength: 27
+      example: "19.900000"
+    BillingMode:
+      type: string
+      enum: [balance_only, package_first, package_only]
+    RuntimeDependencyStatus:
+      type: string
+      enum: [ok, stale, waiting, disabled, error]
+    RuntimeHealth:
+      type: object
+      required: [database, redis, scheduler, queue_worker]
+      properties:
+        database: { $ref: "#/components/schemas/RuntimeDependencyStatus" }
+        redis: { $ref: "#/components/schemas/RuntimeDependencyStatus" }
+        scheduler: { $ref: "#/components/schemas/RuntimeDependencyStatus" }
+        queue_worker: { $ref: "#/components/schemas/RuntimeDependencyStatus" }
+    HealthEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/RuntimeHealth" }
+    AccountRole:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string }
+        name: { type: string }
+    ConsoleUser:
+      type: object
+      required: [id, username, status, referral_code, roles, permissions]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        email: { type: string, format: email, nullable: true }
+        phone: { type: string, nullable: true }
+        email_verified_at: { type: string, format: date-time, nullable: true }
+        phone_verified_at: { type: string, format: date-time, nullable: true }
+        avatar: { type: string, format: uri, nullable: true }
+        status: { type: string, enum: [active, frozen, closed] }
+        referral_code: { type: string }
+        roles: { type: array, items: { type: string } }
+        permissions: { type: array, items: { type: string } }
+    PasswordPolicy:
+      type: object
+      required: [min_length, max_length, require_lowercase, require_uppercase, require_number, require_symbol, forbid_account_identifiers]
+      properties:
+        min_length: { type: integer, minimum: 12, example: 12 }
+        max_length: { type: integer, minimum: 12, example: 128 }
+        require_lowercase: { type: boolean, example: true }
+        require_uppercase: { type: boolean, example: true }
+        require_number: { type: boolean, example: true }
+        require_symbol: { type: boolean, example: true }
+        forbid_account_identifiers: { type: boolean, example: true }
+    SecurityPolicyEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [password]
+              properties:
+                password: { $ref: "#/components/schemas/PasswordPolicy" }
+    AuthUserEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [user]
+              properties:
+                user: { $ref: "#/components/schemas/ConsoleUser" }
+    VerificationCodeEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [channel, target_masked, expires_in, cooldown]
+              properties:
+                channel: { type: string, enum: [email, phone] }
+                target_masked: { type: string, description: 脱敏后的邮箱或手机号 }
+                expires_in: { type: integer, minimum: 1, description: 验证码有效秒数 }
+                cooldown: { type: integer, minimum: 1, description: 再次发送前需等待秒数 }
+                cooldown_seconds: { type: integer, minimum: 1 }
+    AccountProfile:
+      type: object
+      required: [id, username, status, referral_code, roles]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        email: { type: string, format: email, nullable: true }
+        phone: { type: string, nullable: true }
+        avatar: { type: string, format: uri, nullable: true }
+        status: { type: string, enum: [active, frozen, closed] }
+        referral_code: { type: string }
+        last_login_at: { type: string, format: date-time, nullable: true }
+        roles: { type: array, items: { $ref: "#/components/schemas/AccountRole" } }
+        created_at: { type: string, format: date-time, nullable: true }
+    IdentityVerification:
+      type: object
+      description: 仅包含审核状态和脱敏字段，绝不返回姓名、证件号明文或加密密文。
+      required: [id, status, id_number_masked]
+      properties:
+        id: { type: integer, format: int64 }
+        status: { type: string, enum: [pending, approved, rejected] }
+        id_number_masked: { type: string }
+        mobile_masked: { type: string, nullable: true }
+        reject_reason: { type: string, nullable: true }
+        submitted_at: { type: string, format: date-time, nullable: true }
+        reviewed_at: { type: string, format: date-time, nullable: true }
+    AccountSession:
+      type: object
+      description: 浏览器会话 ID 为不可逆 HMAC，Token ID 使用兼容前缀；原 Session ID、Cookie 和 payload 永不返回。
+      required: [id, name, type, type_name, device_name, is_current]
+      properties:
+        id:
+          type: string
+          pattern: '^(session_[a-f0-9]{64}|token_[1-9][0-9]*)$'
+        name: { type: string }
+        type: { type: string, enum: [browser, token] }
+        type_name: { type: string, enum: [浏览器会话, 兼容令牌会话] }
+        device_name: { type: string }
+        ip_address: { type: string, nullable: true }
+        user_agent: { type: string, nullable: true }
+        is_current: { type: boolean }
+        last_used_at: { type: string, format: date-time, nullable: true }
+        last_activity_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time, nullable: true }
+    AccountActivity:
+      type: object
+      required: [id, action, target_type, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        action: { type: string }
+        target_type: { type: string }
+        target_id: { type: integer, format: int64, nullable: true }
+        ip_address: { type: string, nullable: true }
+        remark: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    AccountSecurity:
+      type: object
+      required: [contact_verification, sessions, activities]
+      properties:
+        contact_verification:
+          type: object
+          required: [email_verified, phone_verified]
+          properties:
+            email_verified: { type: boolean }
+            email_verified_at: { type: string, format: date-time, nullable: true }
+            phone_verified: { type: boolean }
+            phone_verified_at: { type: string, format: date-time, nullable: true }
+        sessions: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/AccountSession" } }
+        activities: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/AccountActivity" } }
+    AccountCenterEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [profile, identity, security]
+              properties:
+                profile: { $ref: "#/components/schemas/AccountProfile" }
+                identity:
+                  allOf: [{ $ref: "#/components/schemas/IdentityVerification" }]
+                  nullable: true
+                security: { $ref: "#/components/schemas/AccountSecurity" }
+    AccountSecurityEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AccountSecurity" }
+    DebugProductInput:
+      type: object
+      required: [api_key_id]
+      properties:
+        api_key_id: { type: integer, format: int64, description: 当前用户拥有、启用、未过期且 scope 允许当前商品的密钥 ID }
+        payload: { type: object, additionalProperties: true, nullable: true }
+    DebugProductResult:
+      type: object
+      required: [request_id, status, result_code, data, selling_amount, idempotency_key]
+      properties:
+        request_id: { type: string }
+        status: { type: string, enum: [pending, success, failed] }
+        result_code: { type: string }
+        data: { nullable: true }
+        billing_source: { type: string, enum: [package, balance], nullable: true }
+        selling_amount: { $ref: "#/components/schemas/Money" }
+        latency_ms: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time, nullable: true }
+        idempotency_key: { type: string, pattern: '^debug_' }
+    DebugHistoryRow:
+      type: object
+      required: [request_id, result_code, status, selling_amount]
+      properties:
+        request_id: { type: string }
+        result_code: { type: string }
+        status: { type: string, enum: [pending, success, failed, refunded] }
+        billing_source: { type: string, enum: [package, balance], nullable: true }
+        selling_amount: { $ref: "#/components/schemas/Money" }
+        latency_ms: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time, nullable: true }
+    DebugProductEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/DebugProductResult" }
+    DebugHistoryEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/DebugHistoryRow" } }
+    AccessPermission:
+      type: object
+      required: [id, code, resource, operation, name, is_system, status, roles_count]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string, example: support.ticket.view }
+        resource: { type: string, example: support.ticket }
+        operation: { type: string, example: view }
+        name: { type: string, example: 查看客服工单 }
+        description: { type: string, nullable: true }
+        is_system: { type: boolean }
+        status: { type: string, enum: [active, inactive] }
+        roles_count: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time, nullable: true }
+    AccessPermissionInput:
+      type: object
+      required: [resource, operation, name]
+      properties:
+        resource: { type: string, pattern: '^[a-z][a-z0-9_.]{1,95}$' }
+        operation: { type: string, pattern: '^[a-z][a-z0-9_]{1,31}$' }
+        name: { type: string, maxLength: 128 }
+        description: { type: string, maxLength: 255, nullable: true }
+    AccessPermissionUpdateInput:
+      type: object
+      properties:
+        name: { type: string, maxLength: 128 }
+        description: { type: string, maxLength: 255, nullable: true }
+        status: { type: string, enum: [active, inactive] }
+    AccessPermissionGroup:
+      type: object
+      required: [group, permissions]
+      properties:
+        group: { type: string, description: 权限资源编码 }
+        permissions: { type: array, items: { $ref: "#/components/schemas/AccessPermission" } }
+    AccessRole:
+      type: object
+      required: [id, code, name, is_system, permissions_count, users_count, permissions]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        is_system: { type: boolean }
+        permissions_count: { type: integer, minimum: 0 }
+        users_count: { type: integer, minimum: 0 }
+        permissions: { type: array, items: { $ref: "#/components/schemas/AccessPermission" } }
+        created_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time, nullable: true }
+    AccessRoleInput:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string, pattern: '^[a-z][a-z0-9_]{1,63}$' }
+        name: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 255, nullable: true }
+        permissions: { type: array, maxItems: 100, items: { type: string } }
+    AccessRoleUpdateInput:
+      type: object
+      properties:
+        name: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 255, nullable: true }
+        permissions: { type: array, maxItems: 100, items: { type: string } }
+    AccessPermissionEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AccessPermission" }
+    AccessPermissionGroupsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/AccessPermissionGroup" } }
+    AccessRolesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/AccessRole" } }
+    ApiCategory:
+      type: object
+      required: [id, code, name, icon, color]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string, example: logistics }
+        name: { type: string, example: 物流服务 }
+        description: { type: string, nullable: true }
+        icon: { type: string, example: icon-location }
+        color: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', example: "#087E8B" }
+        sort_order: { type: integer }
+        status: { type: string, enum: [active, inactive] }
+        product_count: { type: integer, minimum: 0 }
+    CategoryInput:
+      type: object
+      required: [code, name, icon, color, sort_order, status]
+      properties:
+        code: { type: string, maxLength: 64 }
+        name: { type: string, maxLength: 128 }
+        description: { type: string, maxLength: 1000, nullable: true }
+        icon:
+          type: string
+          enum: [icon-apps, icon-safe, icon-cloud, icon-robot, icon-storage, icon-location, icon-code, icon-building, icon-user-group, icon-public]
+        color: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        sort_order: { type: integer }
+        status: { type: string, enum: [active, inactive] }
+    MarketPricingSummary:
+      type: object
+      required: [customer_type, retail_unit_price, lowest_package_unit_price, active_package_count]
+      properties:
+        customer_type: { type: string, enum: [retail, channel] }
+        retail_unit_price: { $ref: "#/components/schemas/Money" }
+        lowest_package_unit_price:
+          allOf: [{ $ref: "#/components/schemas/Money" }]
+          nullable: true
+        active_package_count: { type: integer, minimum: 0 }
+    MarketPackage:
+      type: object
+      required: [id, code, name, sale_price, total_units, validity_days, is_recommended, unit_price, status]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        sale_price: { $ref: "#/components/schemas/Money" }
+        total_units: { type: integer, minimum: 1 }
+        validity_days: { type: integer, minimum: 1 }
+        badge: { type: string, nullable: true }
+        is_recommended: { type: boolean }
+        sort_order: { type: integer }
+        unit_price: { $ref: "#/components/schemas/Money" }
+        status: { type: string, enum: [active] }
+    MarketProduct:
+      type: object
+      required: [id, code, name, version, endpoint, http_method, request_content_type, tags, default_retail_price, billing_mode, is_featured, sort_order, status, pricing_summary]
+      properties:
+        id: { type: integer, format: int64 }
+        category_id: { type: integer, format: int64, nullable: true }
+        code: { type: string }
+        name: { type: string }
+        version: { type: string }
+        endpoint: { type: string }
+        http_method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE] }
+        request_content_type: { type: string }
+        short_description: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        tags: { type: array, items: { type: string } }
+        default_retail_price: { $ref: "#/components/schemas/Money" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
+        is_featured: { type: boolean }
+        sort_order: { type: integer }
+        status: { type: string, enum: [active] }
+        category:
+          allOf: [{ $ref: "#/components/schemas/ApiCategory" }]
+          nullable: true
+        pricing_summary: { $ref: "#/components/schemas/MarketPricingSummary" }
+        usage_guide: { type: string, nullable: true }
+        request_schema: { type: object, additionalProperties: true }
+        response_schema: { type: object, additionalProperties: true }
+        request_example: { type: object, additionalProperties: true }
+        response_example: { type: object, additionalProperties: true }
+        prices: { type: array, items: { type: object, additionalProperties: true } }
+        packages: { type: array, items: { $ref: "#/components/schemas/MarketPackage" } }
+    MarketCategoriesEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/ApiCategory" } }
+    MarketProductsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - type: array
+                  items: { $ref: "#/components/schemas/MarketProduct" }
+                - $ref: "#/components/schemas/MarketProductPage"
+    MarketProductPage:
+      type: object
+      required: [current_page, data, per_page, total]
+      properties:
+        current_page: { type: integer, minimum: 1 }
+        per_page: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+        last_page: { type: integer, minimum: 1 }
+        from: { type: integer, nullable: true }
+        to: { type: integer, nullable: true }
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/MarketProduct" }
+    MarketProductEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/MarketProduct" }
+    CallDetailEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [call, payload]
+              properties:
+                call: { type: object, additionalProperties: true }
+                payload:
+                  type: object
+                  nullable: true
+                  properties:
+                    request_snapshot: { type: object, additionalProperties: true, nullable: true }
+                    response_snapshot: { type: object, additionalProperties: true, nullable: true }
+                    upstream_request_snapshot: { type: object, additionalProperties: true, nullable: true, description: 发往上游的请求摘要，凭证已脱敏 }
+                    upstream_http_status: { type: integer, minimum: 100, maximum: 599, nullable: true }
+                    upstream_response_headers: { type: object, additionalProperties: { type: array, items: { type: string } }, nullable: true }
+                    upstream_response_body: { type: string, nullable: true, description: 上游原始响应体，未改写 }
+                    upstream_response_truncated: { type: boolean, description: 上游响应体是否因热库存储上限被截断 }
+                    upstream_response_size_bytes: { type: integer, minimum: 0, nullable: true }
+                    upstream_response_is_json: { type: boolean, nullable: true }
+                    upstream_transport_error: { type: string, nullable: true }
+                    archived_at: { type: string, format: date-time, nullable: true }
+                    archive_path: { type: string, nullable: true }
+                    archive_line: { type: integer, minimum: 1, nullable: true }
+                    archive_checksum: { type: string, pattern: '^[A-Fa-f0-9]{64}$', nullable: true }
+    PackagePurchaseInput:
+      type: object
+      required: [package_id]
+      properties:
+        package_id: { type: integer, format: int64 }
+        quantity: { type: integer, minimum: 1, maximum: 100, default: 1 }
+    Envelope:
+      type: object
+      required: [request_id, code, message, data, meta]
+      properties:
+        request_id: { type: string, example: req_01K... }
+        code: { type: string, example: OK }
+        message: { type: string, example: success }
+        data: { nullable: true }
+        meta: { type: object, additionalProperties: true }
+    ProductInput:
+      type: object
+      required:
+        [
+          code,
+          name,
+          version,
+          endpoint,
+          default_retail_price,
+          billing_mode,
+          status,
+        ]
+      properties:
+        category_id: { type: integer, nullable: true }
+        code: { type: string, example: logistics.query }
+        name: { type: string, example: 物流轨迹查询 }
+        version: { type: string, example: v1 }
+        endpoint: { type: string, example: /api/v1/logistics/query }
+        http_method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE] }
+        request_content_type:
+          type: string
+          enum: [application/json, application/x-www-form-urlencoded, multipart/form-data, query]
+        short_description: { type: string, maxLength: 255, nullable: true }
+        description: { type: string, nullable: true }
+        tags: { type: array, maxItems: 10, items: { type: string, maxLength: 32 } }
+        usage_guide: { type: string, nullable: true }
+        request_schema: { type: object, additionalProperties: true }
+        response_schema: { type: object, additionalProperties: true }
+        request_example: { type: object, additionalProperties: true }
+        response_example: { type: object, additionalProperties: true }
+        default_retail_price: { $ref: "#/components/schemas/Money" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
+        is_featured: { type: boolean }
+        sort_order: { type: integer }
+        status: { type: string, enum: [draft, active, inactive] }
+    PackageDefinitionInput:
+      type: object
+      required:
+        [code, product_id, name, sale_price, total_units, validity_days, status]
+      properties:
+        code: { type: string }
+        product_id: { type: integer, format: int64 }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        sale_price: { $ref: "#/components/schemas/Money" }
+        total_units: { type: integer, minimum: 1 }
+        validity_days: { type: integer, minimum: 1 }
+        badge: { type: string, maxLength: 32, nullable: true }
+        is_recommended: { type: boolean }
+        sort_order: { type: integer }
+        status: { type: string, enum: [draft, active, inactive] }
+    ProviderInput:
+      type: object
+      required: [code, name, adapter, default_content_type, timeout_ms, status]
+      properties:
+        code: { type: string, maxLength: 64 }
+        name: { type: string, maxLength: 128 }
+        description: { type: string, maxLength: 2000, nullable: true }
+        adapter: { type: string, enum: [mock, generic_http] }
+        base_url: { type: string, format: uri, maxLength: 500, nullable: true }
+        default_content_type:
+          type: string
+          enum: [application/json, application/x-www-form-urlencoded, multipart/form-data, query]
+        default_headers:
+          type: object
+          maxProperties: 30
+          description: 仅允许非敏感普通 Header；Authorization、Cookie、API Key 等必须使用加密凭证。
+          additionalProperties: { type: string, maxLength: 2000 }
+        timeout_ms: { type: integer, minimum: 100, maximum: 60000 }
+        status: { type: string, enum: [active, inactive] }
+    ProviderUpdateInput:
+      type: object
+      description: 供应商编码不可变，其他字段可按需提交。
+      properties:
+        name: { type: string, maxLength: 128 }
+        description: { type: string, maxLength: 2000, nullable: true }
+        adapter: { type: string, enum: [mock, generic_http] }
+        base_url: { type: string, format: uri, maxLength: 500, nullable: true }
+        default_content_type:
+          type: string
+          enum: [application/json, application/x-www-form-urlencoded, multipart/form-data, query]
+        default_headers:
+          type: object
+          maxProperties: 30
+          additionalProperties: { type: string, maxLength: 2000 }
+        timeout_ms: { type: integer, minimum: 100, maximum: 60000 }
+        status: { type: string, enum: [active, inactive] }
+    RouteRequestMapping:
+      type: object
+      required: [source, target, location]
+      properties:
+        source: { type: string, description: 平台请求字段路径，credential. 前缀表示加密凭证键名 }
+        target: { type: string, description: 上游参数名 }
+        location: { type: string, enum: [query, body, header] }
+        default_value: { nullable: true }
+    RouteResponseMapping:
+      type: object
+      required: [source_path, target]
+      properties:
+        source_path: { type: string, description: 上游 JSON 点路径 }
+        target: { type: string, description: 平台统一 data 输出字段 }
+    RouteCredentialMapping:
+      type: object
+      required: [credential_key, target, location]
+      properties:
+        credential_key: { type: string, description: 加密凭证字段名，仅返回字段名不返回值 }
+        target: { type: string, description: 上游参数名或请求头名 }
+        location: { type: string, enum: [query, body, header] }
+    RouteVisualConfig:
+      type: object
+      required: [upstream_method, upstream_path, response_mode, request_mappings, response_mappings, success_rule]
+      additionalProperties: true
+      properties:
+        upstream_method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE] }
+        upstream_path: { type: string, pattern: '^/' }
+        content_type:
+          type: string
+          nullable: true
+          enum: [application/json, application/x-www-form-urlencoded, multipart/form-data, query]
+          description: 路由级传输类型，留空时继承供应商默认值
+        response_mode: { type: string, enum: [raw, mapped] }
+        request_mappings: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/RouteRequestMapping" } }
+        credential_mappings: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/RouteCredentialMapping" } }
+        response_mappings: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/RouteResponseMapping" } }
+        success_rule: { type: string, example: code=200 }
+        billable_rule: { type: string, nullable: true, example: code=200 }
+        provider_order_path: { type: string, nullable: true, example: data.orderNo }
+        business_code_path: { type: string, nullable: true, example: code }
+        message_path: { type: string, nullable: true, example: message }
+    ProviderRouteInput:
+      type: object
+      required: [product_id, provider_id, priority, cost_price, timeout_ms, status, config]
+      properties:
+        product_id: { type: integer, format: int64 }
+        provider_id: { type: integer, format: int64 }
+        credential_id: { type: integer, format: int64, nullable: true }
+        priority: { type: integer, minimum: 1 }
+        cost_price: { $ref: "#/components/schemas/Money" }
+        timeout_ms: { type: integer, minimum: 100, maximum: 60000 }
+        retry_limit: { type: integer, minimum: 0, maximum: 3 }
+        status: { type: string, enum: [active, inactive] }
+        config: { $ref: "#/components/schemas/RouteVisualConfig" }
+    ProviderRouteUpdateInput:
+      type: object
+      description: 商品和供应商不可变，其他 ProviderRouteInput 字段可按需提交。
+      properties:
+        credential_id: { type: integer, format: int64, nullable: true }
+        priority: { type: integer, minimum: 1 }
+        cost_price: { $ref: "#/components/schemas/Money" }
+        timeout_ms: { type: integer, minimum: 100, maximum: 60000 }
+        retry_limit: { type: integer, minimum: 0, maximum: 3 }
+        status: { type: string, enum: [active, inactive] }
+        config: { $ref: "#/components/schemas/RouteVisualConfig" }
+    ProviderRoutePreviewInput:
+      allOf:
+        - $ref: "#/components/schemas/ProviderRouteInput"
+        - type: object
+          properties:
+            sample_request: { type: object, additionalProperties: true }
+    RoutePreviewEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [valid, normalized_config, preview]
+              properties:
+                valid: { type: boolean, enum: [true] }
+                normalized_config: { $ref: "#/components/schemas/RouteVisualConfig" }
+                preview:
+                  type: object
+                  required: [method, url, content_type, headers, query, body]
+                  properties:
+                    method: { type: string }
+                    url: { type: string, format: uri }
+                    content_type: { type: string, nullable: true }
+                    headers: { type: object, additionalProperties: true }
+                    query: { type: object, additionalProperties: true }
+                    body: { type: object, additionalProperties: true }
+    ProviderCredentialInput:
+      type: object
+      required: [provider_id, name, credentials, status]
+      properties:
+        provider_id: { type: integer, format: int64 }
+        name: { type: string }
+        credentials:
+          type: object
+          additionalProperties: { type: string }
+          example: { app_key: demo, app_secret: secret }
+        status: { type: string, enum: [active, inactive] }
+    ProviderCredentialUpdateInput:
+      type: object
+      properties:
+        name: { type: string }
+        credentials:
+          type: object
+          minProperties: 1
+          additionalProperties: { type: string }
+          description: 提交时整体替换原密钥集合；省略时保留原密钥。
+        status: { type: string, enum: [active, inactive] }
+    RoleOption:
+      type: object
+      required: [code, name, assignable]
+      properties:
+        code: { type: string, example: operator }
+        name: { type: string, example: 运营人员 }
+        description: { type: string, nullable: true }
+        assignable: { type: boolean }
+    CredentialOption:
+      type: object
+      required: [id, provider_id, name, credential_keys, status]
+      properties:
+        id: { type: integer, format: int64 }
+        provider_id: { type: integer, format: int64 }
+        name: { type: string }
+        credential_keys:
+          type: array
+          description: 已加密保存的密钥字段名，不包含任何密钥值。
+          items: { type: string }
+        status: { type: string, enum: [active, inactive] }
+    AdminTrendPoint:
+      type: object
+      required:
+        [
+          date,
+          total_calls,
+          success_calls,
+          failed_calls,
+          success_rate,
+          revenue,
+          provider_cost,
+          profit,
+        ]
+      properties:
+        date: { type: string, format: date }
+        total_calls: { type: integer, format: int64 }
+        success_calls: { type: integer, format: int64 }
+        failed_calls: { type: integer, format: int64 }
+        success_rate: { type: number, format: double }
+        revenue: { $ref: "#/components/schemas/Money" }
+        provider_cost: { $ref: "#/components/schemas/Money" }
+        profit: { $ref: "#/components/schemas/Money" }
+    StorageCheckResult:
+      type: object
+      required: [status, status_text, disk, provider, read_verified, cleanup_verified, latency_ms, checked_at]
+      properties:
+        status: { type: string, enum: [available], example: available }
+        status_text: { type: string, example: 存储连接正常 }
+        disk: { type: string, enum: [local, public, s3] }
+        provider: { type: string, example: tencent_cos }
+        bucket: { type: string, nullable: true, example: example-1250000000 }
+        endpoint_host: { type: string, nullable: true, example: cos.ap-guangzhou.myqcloud.com }
+        read_verified: { type: boolean, example: true }
+        cleanup_verified: { type: boolean, example: true }
+        latency_ms: { type: number, format: float, example: 86.42 }
+        checked_at: { type: string, format: date-time }
+    PaymentCheckResult:
+      type: object
+      required: [status, status_text, channel, channel_name, enabled, transaction_created, credentials_exposed, checked_at]
+      properties:
+        status: { type: string, enum: [ready], example: ready }
+        status_text: { type: string, example: 支付宝配置结构有效 }
+        channel: { type: string, enum: [alipay, wechat] }
+        channel_name: { type: string, example: 支付宝 }
+        enabled: { type: boolean }
+        gateway_host: { type: string, nullable: true, example: openapi.alipay.com }
+        notify_host: { type: string, nullable: true, example: api.example.com }
+        transaction_created: { type: boolean, example: false }
+        credentials_exposed: { type: boolean, example: false }
+        checked_at: { type: string, format: date-time }
+    SmsCheckResult:
+      type: object
+      required: [status, status_text, provider, provider_name, configured, test_mode, checked_at]
+      properties:
+        status: { type: string, enum: [ready, sent, incomplete], example: ready }
+        status_text: { type: string, example: 短信服务配置有效（未发送测试短信） }
+        provider: { type: string, enum: [aliyun_sms, tencent_sms, custom_http] }
+        provider_name: { type: string, example: 阿里云短信 }
+        enabled: { type: boolean }
+        configured: { type: boolean }
+        endpoint_host: { type: string, nullable: true, example: dysmsapi.aliyuncs.com }
+        test_mode: { type: string, enum: [dry_run, send] }
+        provider_request_id: { type: string, nullable: true }
+        latency_ms: { type: number, format: float }
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        checked_at: { type: string, format: date-time }
+    ArchiveStatusResult:
+      type: object
+      required:
+        [hot_count, archived_count, archived_bytes, archived_original_bytes, archive_batch_count, unmeasured_batch_count, retention_days, disk, latest_archive_exists]
+      properties:
+        hot_count: { type: integer, format: int64, minimum: 0 }
+        archived_count: { type: integer, format: int64, minimum: 0 }
+        archived_bytes: { type: integer, format: int64, minimum: 0, description: 已记录批次的 gzip 实际存储字节合计 }
+        archived_original_bytes: { type: integer, format: int64, minimum: 0, description: 归档 NDJSON 压缩前字节合计 }
+        archive_batch_count: { type: integer, format: int64, minimum: 0 }
+        unmeasured_batch_count: { type: integer, format: int64, minimum: 0, description: 升级回填后尚未记录实际压缩大小的历史批次数 }
+        oldest_hot_at: { type: string, format: date-time, nullable: true }
+        latest_archive_at: { type: string, format: date-time, nullable: true }
+        latest_archive_path: { type: string, nullable: true }
+        latest_archive_disk: { type: string, nullable: true, description: 最近文件归档时使用的存储磁盘 }
+        latest_archive_exists: { type: boolean }
+        retention_days: { type: integer, minimum: 1 }
+        disk: { type: string, description: 当前后续归档使用的目标磁盘 }
+    AdminDashboardEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                [metrics, trend, providers, recent_failures, stats_updated_at]
+              properties:
+                metrics:
+                  type: object
+                  required:
+                    [
+                      calls_today,
+                      revenue_today,
+                      profit_today,
+                      success_rate_today,
+                      pending_payouts,
+                      unhealthy_providers,
+                    ]
+                  properties:
+                    calls_today: { type: integer, format: int64 }
+                    revenue_today: { $ref: "#/components/schemas/Money" }
+                    profit_today: { $ref: "#/components/schemas/Money" }
+                    success_rate_today: { type: number, format: double }
+                    pending_payouts: { type: integer }
+                    unhealthy_providers: { type: integer }
+                trend:
+                  type: array
+                  items: { $ref: "#/components/schemas/AdminTrendPoint" }
+                providers:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+                recent_failures:
+                  type: array
+                  maxItems: 8
+                  items: { type: object, additionalProperties: true }
+                stats_updated_at:
+                  { type: string, format: date-time, nullable: true }
+    RoleOptionsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/RoleOption" }
+    ProviderOptionsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [products, providers, credentials]
+              properties:
+                products:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+                providers:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+                credentials:
+                  type: array
+                  items: { $ref: "#/components/schemas/CredentialOption" }
+  requestBodies:
+    GatewayJson:
+      required: false
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+    PackagePurchase:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/PackagePurchaseInput" }
+    Product:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProductInput" }
+    Category:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/CategoryInput" }
+    PackageDefinition:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/PackageDefinitionInput" }
+    ProviderCredential:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderCredentialInput" }
+    ProviderCredentialUpdate:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderCredentialUpdateInput" }
+    Provider:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderInput" }
+    ProviderUpdate:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderUpdateInput" }
+    ProviderRoute:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderRouteInput" }
+    ProviderRouteUpdate:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderRouteUpdateInput" }
+    ProviderRoutePreview:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderRoutePreviewInput" }
+  responses:
+    Success:
+      description: 成功
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    Unauthorized:
+      description: 未登录或凭证无效
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    Forbidden:
+      description: 当前角色或权限不允许执行此操作
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    NotFound:
+      description: 请求的用户不存在
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    ValidationError:
+      description: 参数或业务状态不合法
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    RateLimited:
+      description: 操作过于频繁，响应包含 Retry-After 秒数
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+          description: 建议客户端等待的秒数
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    BillingError:
+      description: 余额或套餐次数不足
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+    UpstreamTimeout:
+      description: 上游结果未知，预占额度等待补偿确认
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }

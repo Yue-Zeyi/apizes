@@ -1,0 +1,26 @@
+# Local/runtime state — never publish these files.
+.DS_Store
+._*
+*.swp
+runtime/
+backend/.env
+backend/.env.local
+backend/.env.production.local
+backend/storage/logs/*
+backend/storage/framework/cache/data/*
+backend/storage/framework/sessions/*
+backend/storage/framework/testing/*
+backend/storage/framework/views/*
+backend/.phpunit.result.cache
+frontend/node_modules/
+frontend/.vite/
+frontend/.vitest/
+frontend/.cache/
+
+# Local credentials and deployment helpers.
+.tools/
+baota_root_ca.crt
+
+# Release notes and checksums stay visible, but release archives are not
+# tracked: publish them through GitHub Releases or another artifact store.
+version/**/*.tar.gz
