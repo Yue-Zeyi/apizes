@@ -12,6 +12,7 @@
     <img src="https://img.shields.io/badge/Arco%20Design-2.x-165DFF" alt="Arco Design Vue 2" />
     <img src="https://img.shields.io/badge/TypeScript-4.x-3178C6?logo=typescript&logoColor=white" alt="TypeScript 4" />
     <img src="https://img.shields.io/badge/Vite-3.x-646CFF?logo=vite&logoColor=white" alt="Vite 3" />
+    <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" />
     <img src="https://img.shields.io/badge/Version-v1.0.0-blue" alt="Version v1.0.0" />
   </p>
   <p>
@@ -19,6 +20,7 @@
     <a href="docs/DEPLOYMENT.md">部署手册</a> ·
     <a href="docs/UPDATE.md">发布与升级</a> ·
     <a href="openapi.yaml">接口契约</a> ·
+    <a href="LICENSE">开源许可</a> ·
     <a href="THIRD_PARTY_NOTICES.md">第三方声明</a>
   </p>
 </div>
@@ -373,6 +375,7 @@ sequenceDiagram
 ├── install/                        # 网页安装向导
 ├── database.sql                    # 全新建库基线：41 张表，字段带中文注释
 ├── openapi.yaml                    # OpenAPI 3.0.3 接口契约：90 个路径、113 个操作
+├── LICENSE                         # MIT 许可证
 ├── THIRD_PARTY_NOTICES.md          # 第三方来源与许可声明
 ├── install.sh                      # 安装包内的便捷入口
 └── README.md
@@ -554,6 +557,7 @@ cd ../frontend && pnpm test
 | [产品需求](docs/PRD.md) / [技术设计](docs/TDD.md) | 产品需求文档与技术设计文档 |
 | [接口契约](openapi.yaml) | OpenAPI 3.0.3，运行时访问 `/docs` 查看可视化文档 |
 | [安装器说明](installer/README.md) | CLI 安装器参数与故障处理 |
+| [开源许可](LICENSE) | 本项目采用的 MIT 许可证全文 |
 | [第三方声明](THIRD_PARTY_NOTICES.md) | 源自 Arco Design Pro 模板与 Laravel 骨架的文件及其许可 |
 
 ## 安全说明
@@ -567,9 +571,9 @@ cd ../frontend && pnpm test
 
 ## 许可与来源
 
-前端最初基于 [Arco Design Pro Vue](https://github.com/arco-design/arco-design-pro-vue) 搭建，后端由 Laravel 官方骨架初始化；源自这两个项目的文件及其 MIT 许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目基于 [MIT 许可证](LICENSE) 开源：可自由使用、修改、分发与商用，条件是在软件副本或实质部分中保留版权声明与许可声明；软件按「原样」提供，不附带任何形式的担保。
 
-本项目自身代码的开源许可尚未声明：`backend/composer.json` 与 `frontend/package.json` 中标注为 MIT，但仓库暂未添加 `LICENSE` 文件。
+前端最初基于 [Arco Design Pro Vue](https://github.com/arco-design/arco-design-pro-vue) 搭建，后端由 Laravel 官方骨架初始化；源自这两个项目的文件及其 MIT 许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。通过 Composer、npm 引入的第三方依赖沿用其各自的许可证。完整安装包与更新包均随包附带 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
 
 ## 支持与反馈
 

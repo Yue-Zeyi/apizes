@@ -563,6 +563,7 @@ php artisan apizes:check-config --environment=production
 | `openapi.yaml` | 机器可读接口契约（90 路径 / 113 操作） |
 | `installer/README.md` | CLI 安装器参数与故障处理（随安装包分发） |
 | `version/README.md` | 版本快照与发行物规则 |
+| `LICENSE` | 本项目采用的 MIT 许可证全文 |
 | `THIRD_PARTY_NOTICES.md` | 第三方来源与许可声明（源自 Arco Design Pro 模板与 Laravel 骨架的文件） |
 
 ---
