@@ -137,7 +137,7 @@ fi
 MYSQL_BIN="$(command -v mysql || true)"
 [[ -n "$MYSQL_BIN" ]] || die '未找到 mysql 客户端，请安装 MySQL 8 并确保命令在 PATH 中。'
 
-for extension in pdo_mysql mbstring openssl curl fileinfo; do
+for extension in pdo_mysql mbstring openssl curl fileinfo bcmath; do
   "$PHP_BIN" -m 2>/dev/null | awk '{print tolower($0)}' | grep -qx "$extension" \
     || die "PHP 缺少扩展 $extension，请在宝塔 PHP 8.2 设置中安装。"
 done

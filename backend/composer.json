@@ -6,6 +6,7 @@
     "keywords": ["apizes", "laravel", "api", "billing"],
     "license": "MIT",
     "require": {
+        "ext-bcmath": "*",
         "php": "^8.2",
         "alipaysdk/easysdk": "^2.2.3",
         "laravel/framework": "^12.0",

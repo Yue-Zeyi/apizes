@@ -62,6 +62,7 @@ mbstring
 openssl
 curl
 fileinfo
+bcmath（金额与额度计算依赖）
 redis（phpredis）
 ~~~
 
@@ -71,7 +72,7 @@ redis（phpredis）
 
 ~~~bash
 php -v
-php -m | grep -E 'pdo_mysql|mbstring|openssl|curl|fileinfo|redis'
+php -m | grep -E 'pdo_mysql|mbstring|openssl|curl|fileinfo|bcmath|redis'
 composer --version
 redis-cli ping
 mysql --version

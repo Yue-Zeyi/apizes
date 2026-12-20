@@ -466,6 +466,7 @@ $checks = [
     ['name' => 'PDO MySQL 扩展', 'ok' => extension_loaded('pdo_mysql'), 'detail' => extension_loaded('pdo_mysql') ? '已安装' : '未安装'],
     ['name' => 'OpenSSL 扩展', 'ok' => extension_loaded('openssl'), 'detail' => extension_loaded('openssl') ? '已安装' : '未安装'],
     ['name' => 'Mbstring 扩展', 'ok' => extension_loaded('mbstring'), 'detail' => extension_loaded('mbstring') ? '已安装' : '未安装'],
+    ['name' => 'BCMath 扩展', 'ok' => extension_loaded('bcmath'), 'detail' => extension_loaded('bcmath') ? '已安装' : '未安装'],
     ['name' => 'cURL 扩展', 'ok' => extension_loaded('curl'), 'detail' => extension_loaded('curl') ? '已安装' : '未安装'],
     ['name' => 'Redis 扩展', 'ok' => extension_loaded('redis'), 'detail' => extension_loaded('redis') ? '已安装' : '未安装'],
     ['name' => 'PHP 进程执行能力（CLI 模式）', 'ok' => function_exists('proc_open') || $bundledVendor, 'detail' => function_exists('proc_open') ? '可用' : ($bundledVendor ? '未启用，使用内置依赖网页安装' : 'proc_open 被禁用')],
