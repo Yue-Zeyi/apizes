@@ -103,6 +103,8 @@ required_files=(
   "$FULL_ROOT/frontend/dist/index.html"
   "$FULL_ROOT/database.sql"
   "$FULL_ROOT/install/index.php"
+  "$FULL_ROOT/LICENSE"
+  "$FULL_ROOT/THIRD_PARTY_NOTICES.md"
   "$FULL_ROOT/docs/DEPLOYMENT.md"
   "$FULL_ROOT/docs/UPDATE.md"
 )

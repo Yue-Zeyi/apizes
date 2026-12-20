@@ -108,6 +108,11 @@ rsync -a "$ROOT_DIR/frontend/dist/" "$STAGE_DIR/frontend/dist/"
 # An update must never include database.sql (the full-install baseline).
 rm -f "$STAGE_DIR/database.sql"
 
+# The archive redistributes the application, so it carries the license texts.
+# The installer does not copy them into the site root.
+cp -f "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"
+cp -f "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$STAGE_DIR/THIRD_PARTY_NOTICES.md"
+
 MANIFEST="$STAGE_DIR/UPDATE_MANIFEST"
 cat > "$MANIFEST" <<MANIFEST
 APIZES_UPDATE_FORMAT=1
