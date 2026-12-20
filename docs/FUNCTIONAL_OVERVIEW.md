@@ -1,7 +1,7 @@
 # Apizes API 聚合交易平台 — 完整功能文档
 
 > 本文基于当前工作区源码通读整理（2026-11-06 首版，2026-12-17 随「移除动态验证码 + 全面清理」同步更新），描述**已经实现**的功能，而非设计规划。
-> 设计背景见 `docs/prd.md` / `docs/tdd.md`，接口契约见 `openapi.yaml`，部署手册见 `docs/DEPLOYMENT.md`，发布与升级见 `docs/UPDATE.md`。
+> 设计背景见 `docs/PRD.md` / `docs/TDD.md`，接口契约见 `openapi.yaml`，部署手册见 `docs/DEPLOYMENT.md`，发布与升级见 `docs/UPDATE.md`。
 
 ---
 
@@ -73,7 +73,7 @@
 | `openapi.yaml` | OpenAPI 3.0.3 契约：90 个路径、113 个操作 |
 | `docs/` | 功能文档、部署手册、发布与升级手册、产品需求与技术设计 |
 | `installer/` + `install/` | CLI 一键安装器 + 网页安装向导 |
-| `scripts/` | 11 个开发/构建/发布/清理脚本 |
+| `scripts/` | 11 个开发/构建/发布/清理脚本；`scripts/lib/local-env.sh` 是本地脚本共用的环境定位 |
 | `version/` | 不可变版本发行物（完整包 + 更新包 + 校验值 + 发布说明） |
 
 ### 1.5 全局约定
@@ -465,7 +465,8 @@
 
 ```bash
 ./scripts/init-database.sh                       # 建本地 MySQL/Redis + 导入 database.sql
-cd backend && php artisan db:seed                # 初始化配置与（仅 local/testing）演示数据
+cd backend && php artisan migrate --force        # 补齐基线之后的增量迁移与队列表（全新克隆必须执行）
+php artisan db:seed                              # 初始化配置与（仅 local/testing）演示数据
 cd .. && ./scripts/dev.sh                        # 并行起 API/队列/调度/前端
 ```
 
@@ -476,6 +477,8 @@ cd .. && ./scripts/dev.sh                        # 并行起 API/队列/调度/�
 | 健康检查 | `http://127.0.0.1:8000/api/health` |
 | API 文档 | `http://127.0.0.1:8000/docs` |
 | 本地 MySQL / Redis | `127.0.0.1:3307` / `6380`（数据在 `runtime/`，清理脚本绝不触碰） |
+
+全新克隆的完整首次步骤（安装依赖、生成 `.env`）见 `README.md`「本地开发」。本地脚本按「环境变量 → EServer 默认安装位置 → PATH」查找 `php` / `mysqld` / `mysql` / `redis-server`（可用 `PHP_BIN`、`MYSQL_BIN` 等指定），`runtime/mysql.cnf`、`runtime/redis.conf` 缺失时自动生成。
 
 演示数据仅在 `APP_ENV=local|testing` 且 `APIZES_DEMO_SEED_ENABLED=true` 时创建；生产用 `php artisan apizes:create-super-admin <username> <email>` 创建独立的随机强密码超管。
 
@@ -504,7 +507,7 @@ bash scripts/build-release.sh --version 20260906-160000
 - **红线**：`database.sql` 只用于空库；不覆盖 `.env`、`storage`、vendor、账务数据、用户上传；`APP_KEY` 不随意轮换（会使已加密凭证失效）；禁止用 `reset-database.sh` / `DROP DATABASE` 升级。
 - 验收：`curl /api/health`、`/login`、`/docs`、`apizes:check-config --environment=production`、`supervisorctl status apizes-queue`。
 
-### 10.5 脚本清单（11 个）
+### 10.5 脚本清单（11 个 + 1 个共用库）
 
 | 脚本 | 用途 |
 |---|---|
@@ -519,6 +522,7 @@ bash scripts/build-release.sh --version 20260906-160000
 | `publish-update-package.sh` | 发布到服务器版本仓库（默认 dry-run，`--execute` 才写） |
 | `apply-update-package.sh` | 在生产应用目录应用更新（默认 dry-run，`--apply` 才执行） |
 | `cleanup-workspace.sh` | 工作区垃圾清理（默认 dry-run，白名单保护运行数据） |
+| `lib/local-env.sh` | 本地脚本共用：定位 PHP / MySQL / Redis 二进制，缺失时生成 `runtime/` 下的 MySQL(3307)、Redis(6380) 配置；本身不是可执行脚本 |
 
 ### 10.6 常用命令
 
@@ -551,14 +555,15 @@ php artisan apizes:check-config --environment=production
 
 | 文件 | 内容 |
 |---|---|
-| `README.md` | 项目总览、本地启动、常用命令、计费规则、功能速览、文档导航 |
+| `README.md` | 项目总览：技术栈徽章、界面预览、核心功能、API 接入、技术架构、快速开始、配置、开发指南、文档导航 |
 | `docs/FUNCTIONAL_OVERVIEW.md` | 本文：基于源码整理的完整功能文档 |
-| `docs/prd.md` / `docs/tdd.md` | 产品需求 v0.3 / 技术设计 v0.3（目标、角色、数据模型、网关流程、账务原则、部署约定） |
+| `docs/PRD.md` / `docs/TDD.md` | 产品需求 v0.3 / 技术设计 v0.3（目标、角色、数据模型、网关流程、账务原则、部署约定） |
 | `docs/DEPLOYMENT.md` | 部署手册（17 节）：环境准备、三种安装方式、Nginx、生产 `.env`、队列/Scheduler、安全加固、第三方配置、上线验收、运维、排障 |
 | `docs/UPDATE.md` | 发布与升级手册：打包、发布、备份、升级、回滚、保留策略、开发机工作区清理 |
 | `openapi.yaml` | 机器可读接口契约（90 路径 / 113 操作） |
 | `installer/README.md` | CLI 安装器参数与故障处理（随安装包分发） |
 | `version/README.md` | 版本快照与发行物规则 |
+| `THIRD_PARTY_NOTICES.md` | 第三方来源与许可声明（源自 Arco Design Pro 模板与 Laravel 骨架的文件） |
 
 ---
 

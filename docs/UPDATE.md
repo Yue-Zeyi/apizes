@@ -18,7 +18,7 @@
 在项目根目录执行：
 
 ```bash
-cd /Applications/EServer/www/apizes.cc
+cd <项目根目录>
 bash scripts/build-release.sh --version 20260906-160000
 ```
 

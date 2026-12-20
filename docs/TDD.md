@@ -5,7 +5,7 @@
 
 ## 1. 技术目标
 
-- 在当前 EServer/PHPStudy 环境快速交付可运行 MVP。
+- 快速交付可运行的 MVP。
 - 统一下游接口，隔离供应商差异。
 - 保证低金额、高频调用下的账务精度、幂等和可追溯性。
 - 先采用模块化单体，保留后续拆分调用网关和异步任务的边界。
@@ -23,9 +23,9 @@
 | HTTP 客户端 | Laravel HTTP Client（底层 Guzzle） |
 | 文档 | OpenAPI 3 + Swagger UI |
 | 定时任务 | Laravel Scheduler |
-| 进程管理 | EServer 进程管理；生产建议 Supervisor |
+| 进程管理 | 开发环境用本机进程管理；生产使用 Supervisor |
 
-当前站点 `apizes.cc` 已由 Nginx 指向 `/Applications/EServer/www/apizes.cc`，并使用 PHP 8.2 FPM。命令行默认 PHP 7.4，初始化前应统一 CLI、Composer 和 FPM 的 PHP 版本。
+开发环境由 Nginx 指向项目目录并使用 PHP 8.2 FPM；初始化前应统一 CLI、Composer 和 FPM 的 PHP 版本。
 
 ## 3. 架构
 
@@ -426,7 +426,7 @@ Scheduler 建议任务：
 
 ## 13. 部署与运维
 
-开发环境沿用当前 EServer：Nginx -> PHP 8.2 FPM -> Laravel，MySQL 8.0 和 Redis 7.2 使用本机服务。前端开发服务器使用 Vite 3，生产构建输出 `frontend/dist`。
+开发环境：Nginx -> PHP 8.2 FPM -> Laravel，MySQL 8.0 和 Redis 7.2 使用本机服务。前端开发服务器使用 Vite 3，生产构建输出 `frontend/dist`。
 
 生产环境至少需要：HTTPS、独立数据库账号、定期备份、Redis 缓存与队列、常驻 Queue Worker 与 Scheduler、日志轮转、错误监控和健康检查接口。Nginx 必须同时转发 `/api` 与 `/sanctum/csrf-cookie`；控制台要求数据库 Session、Secure/HttpOnly Cookie、可信 Sanctum Domain 和显式 HTTPS 凭证 CORS。上线前统一 PHP CLI 与 FPM 版本并安装 Composer 依赖。`apizes:check-config` 强制校验生产 Redis 缓存/队列、运行心跳和至少 12 位密码下限，`/api/health` 使用语义状态检查数据库、Redis、Scheduler 和 Queue Worker，不返回连接信息或内部异常。新归档批次的“实际存储大小”取 gzip 文件写入时的字节数并持久化，不使用原始 JSON 大小代替；升级回填的历史批次允许标记为大小未测量。运行时 API 文档通过 `/docs` 提供 Swagger UI、`/docs/openapi.yaml` 提供原始契约；生产启动前必须通过配置门禁。
 
