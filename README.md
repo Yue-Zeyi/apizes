@@ -260,31 +260,31 @@ curl -X POST 'https://你的域名/api/v1/logistics/query' \
 ```mermaid
 flowchart LR
     subgraph Client["接入方"]
-        D["开发者<br/>控制台 · API Key"]
-        S["运营 · 财务 · 管理员<br/>管理后台"]
+        D["开发者<br/>控制台<br/>API Key"]
+        S["运营 · 财务<br/>管理员<br/>管理后台"]
     end
 
     subgraph App["Apizes"]
         direction TB
-        NGINX["Nginx + PHP-FPM"]
-        API["Laravel 12<br/>认证 · 控制台 API · 管理端 API"]
-        GW["统一网关<br/>校验 · 预占 · 路由 · 结算"]
-        BILL["计费与账务<br/>钱包 · 套餐 · 分佣"]
-        WORKER["Queue Worker + Scheduler<br/>对账 · 补偿 · 归档 · 汇总"]
+        NGINX["Nginx +<br/>PHP-FPM"]
+        API["Laravel 12<br/>认证<br/>控制台 API<br/>管理端 API"]
+        GW["统一网关<br/>校验 · 预占<br/>路由 · 结算"]
+        BILL["计费与账务<br/>钱包 · 套餐<br/>分佣"]
+        WORKER["Queue Worker<br/>+ Scheduler<br/>对账 · 补偿<br/>归档 · 汇总"]
     end
 
     subgraph Ext["外部服务"]
         direction TB
         UP["上游供应商"]
-        PAY["支付宝 / 微信支付"]
+        PAY["支付宝<br/>微信支付"]
         STORE["对象存储<br/>调用归档"]
     end
 
     DB[("MySQL 8.0")]
-    REDIS[("Redis 7<br/>缓存 · 队列 · 限流")]
+    REDIS[("Redis 7<br/>缓存 · 队列<br/>限流")]
 
-    S -->|浏览器会话 Cookie| NGINX
-    D -->|浏览器会话 Cookie| NGINX
+    S -->|浏览器会话| NGINX
+    D -->|浏览器会话| NGINX
     D -->|Bearer API Key| NGINX
     NGINX --> API
     API --> GW
