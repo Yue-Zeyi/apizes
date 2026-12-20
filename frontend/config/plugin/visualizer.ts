@@ -1,12 +1,11 @@
 /**
- * Generation packaging analysis
- * 生成打包分析
+ * 打包体积分析：执行 `pnpm report` 时生成
+ * node_modules/.cache/visualizer/stats.html 并自动打开，普通构建不启用。
  */
 import visualizer from 'rollup-plugin-visualizer';
-import { isReportMode } from '../utils';
 
 export default function configVisualizerPlugin() {
-  if (isReportMode()) {
+  if (process.env.REPORT === 'true') {
     return visualizer({
       filename: './node_modules/.cache/visualizer/stats.html',
       open: true,

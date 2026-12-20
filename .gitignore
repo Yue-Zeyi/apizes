@@ -17,9 +17,8 @@ frontend/.vite/
 frontend/.vitest/
 frontend/.cache/
 
-# Local credentials and deployment helpers.
+# Local tooling and deployment helpers (binaries, certificates).
 .tools/
-baota_root_ca.crt
 
 # Release notes and checksums stay visible, but release archives are not
 # tracked: publish them through GitHub Releases or another artifact store.

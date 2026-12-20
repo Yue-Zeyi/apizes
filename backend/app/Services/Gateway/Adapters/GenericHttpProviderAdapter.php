@@ -68,9 +68,9 @@ class GenericHttpProviderAdapter implements ProviderAdapter
             $options = ['query' => $query];
             $caBundle = $this->caBundlePath();
             if ($caBundle !== null) {
-                // Keep TLS certificate verification enabled. PHPStudy on
-                // macOS often has no curl.cainfo configured even though the
-                // system CA file is available at /etc/ssl/cert.pem.
+                // Keep TLS certificate verification enabled. Bundled PHP builds
+                // often have no curl.cainfo configured even though the system
+                // CA file is available (/etc/ssl/cert.pem on macOS).
                 $options['verify'] = $caBundle;
             }
             if (! in_array($method, ['GET', 'HEAD'], true) && $contentType !== 'query') {

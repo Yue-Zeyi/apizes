@@ -2,7 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PHP_BIN="/Applications/EServer/childApp/php/php-8.2/bin/php"
+# shellcheck source=lib/local-env.sh
+source "$ROOT_DIR/scripts/lib/local-env.sh"
+
+PHP_BIN="$(resolve_bin PHP_BIN php "$ESERVER_ROOT/php/php-8.2/bin/php")"
 
 "$ROOT_DIR/scripts/init-database.sh"
 

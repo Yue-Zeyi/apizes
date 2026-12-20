@@ -123,8 +123,8 @@ return [
             'APIZES_MOCK_PROVIDERS_ENABLED',
             in_array((string) env('APP_ENV', 'production'), ['local', 'testing'], true)
         ),
-        // PHPStudy's bundled PHP may not inherit the OS CA bundle. Leave this
-        // configurable for Linux/container deployments; the adapter also
+        // Panel-managed PHP builds often do not inherit the OS CA bundle. Leave
+        // this configurable for Linux/container deployments; the adapter also
         // detects common platform CA paths when it is unset.
         'ca_bundle' => env('APIZES_PROVIDER_CA_BUNDLE'),
     ],

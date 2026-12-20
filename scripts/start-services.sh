@@ -2,18 +2,24 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PHP_BIN="/Applications/EServer/childApp/php/php-8.2/bin/php"
-MYSQLD_BIN="/Applications/EServer/childApp/server/mysql-8.0/bin/mysqld"
+# shellcheck source=lib/local-env.sh
+source "$ROOT_DIR/scripts/lib/local-env.sh"
+
+PHP_BIN="$(resolve_bin PHP_BIN php "$ESERVER_ROOT/php/php-8.2/bin/php")"
+MYSQLD_BIN="$(resolve_bin MYSQLD_BIN mysqld "$ESERVER_ROOT/server/mysql-8.0/bin/mysqld")"
+REDIS_SERVER_BIN="$(resolve_bin REDIS_SERVER_BIN redis-server "$ESERVER_ROOT/server/redis-7.2/bin/redis-server")"
+
+write_local_runtime_configs "$ROOT_DIR"
 CONFIG_FILE="$ROOT_DIR/runtime/mysql.cnf"
-REDIS_SERVER="/Applications/EServer/childApp/server/redis-7.2/bin/redis-server"
 REDIS_CONFIG="$ROOT_DIR/runtime/redis.conf"
 
-mkdir -p "$ROOT_DIR/runtime" "$ROOT_DIR/runtime/redis-data"
+log() { printf '[Apizes 本地服务] %s\n' "$*"; }
+
 if [ -f "$ROOT_DIR/runtime/mysql.pid" ] && kill -0 "$(cat "$ROOT_DIR/runtime/mysql.pid")" 2>/dev/null; then
-  echo "Project MySQL is already running on port 3307."
+  log '项目 MySQL 已在 3307 端口运行。'
 else
   "$MYSQLD_BIN" --defaults-file="$CONFIG_FILE" --daemonize
-  echo "Project MySQL started on port 3307."
+  log '项目 MySQL 已在 3307 端口启动。'
 fi
 
 redis_ping() {
@@ -31,7 +37,7 @@ redis_ping() {
 }
 
 if redis_ping; then
-  echo "Project Redis is already running on port 6380."
+  log '项目 Redis 已在 6380 端口运行。'
 else
   if [ -f "$ROOT_DIR/runtime/redis.pid" ]; then
     stale_pid="$(cat "$ROOT_DIR/runtime/redis.pid")"
@@ -39,14 +45,14 @@ else
       rm -f "$ROOT_DIR/runtime/redis.pid"
     fi
   fi
-  "$REDIS_SERVER" "$REDIS_CONFIG"
+  "$REDIS_SERVER_BIN" "$REDIS_CONFIG"
   for _ in $(seq 1 10); do
     if redis_ping; then
-      echo "Project Redis started on port 6380."
+      log '项目 Redis 已在 6380 端口启动。'
       exit 0
     fi
     sleep 0.2
   done
-  echo "Project Redis did not become ready; check runtime/redis.log." >&2
+  printf '[Apizes 本地服务][错误] 项目 Redis 未就绪，请查看 runtime/redis.log。\n' >&2
   exit 1
 fi

@@ -1,4 +1,3 @@
 #!/bin/sh
-. "$(dirname "$0")/_/husky.sh"
-
-pnpm commitlint --edit $1
+# 提交说明遵循 Conventional Commits，规则见 commitlint.config.js。
+cd "$(dirname "$0")/.." && pnpm exec commitlint --edit "$1"

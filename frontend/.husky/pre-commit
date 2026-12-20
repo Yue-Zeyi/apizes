@@ -1,4 +1,3 @@
 #!/bin/sh
-. "$(dirname "$0")/_/husky.sh"
-
-npm run lint-staged
+# 提交前对暂存文件执行 Prettier / ESLint / Stylelint，匹配规则见 package.json 的 lint-staged。
+cd "$(dirname "$0")/.." && pnpm exec lint-staged
